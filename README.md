@@ -66,17 +66,21 @@ The exact environment export used in our experiments is available as [`environme
 
 ## Data
 
+The study included **329 intraoral scans** in the final analysis (**230 training, 66 validation, 33 testing**). Each scan retained the maxillary anterior segment (teeth 13–23). We digitally removed the crown of tooth 11 and used the original crown as the reference.
+
+One additional test scan failed rigid registration validation for the technician's digital wax-up. We excluded that scan from all five groups without imputation or fitting to X2. The training and validation sets stayed unchanged.
+
 The clinical data cannot be publicly shared. To train on your own data, place one sample per id under `data/tooth2/`:
 
 ```
 data/tooth2/
-├── 1_0.ply    # X0: complete arch (point cloud with RGB)
-├── 1_1.ply    # X1: defective arch
+├── 1_0.ply    # X0: intact anterior arch with RGB
+├── 1_1.ply    # X1: anterior arch with crown 11 removed
 ├── 1_3.ply    # X2: ground-truth crown
 └── ...        # *_2.ply / *_4.ply (half-crown variants) are not used
 ```
 
-All three files of a sample must share the same world coordinate frame (X1 and X2 are subsets of X0's surface). Ids are sorted numerically and split 70% / 20% / 10% into train / val / test (230 / 66 / 34 for our 330 cases).
+Keep all three files in the same coordinate frame and preserve the mesh faces for surface evaluation. The default loader sorts numeric IDs and splits the data 70% / 20% / 10%. For a paired analysis, preserve the original split and filter the test list to the same eligible cases for every method. Recomputing the split after exclusion can change group membership.
 
 ## Pretrained Models
 
@@ -126,7 +130,13 @@ python train_tooth_dual.py configs/learning_based/tooth_dual/arch2dc.yaml \
 
 ## Evaluation
 
-All metrics are computed on the **test** split. Model inputs are normalized as described above; for scoring, predictions and ground truth are expressed in the frame of the complete arch X0 (Stage I: X0 centroid / max radius; Stage II: X0 bounding box with its longest edge scaled to [-1, 1]). This frame is used for evaluation only.
+We evaluated all five methods on the same **33 paired test scans**. We rigidly registered each technician CAD crown using shared triangles on the digital wax-up, without using X2. The 95th percentile of the registration residuals on held-out triangles was below 0.001 mm for each included scan.
+
+- **Crown:** Compare the reconstructed crown with X2.
+- **Arch:** Combine each reconstructed crown with **all triangle faces of X1** and compare the assembled mesh with X0. Apply the same procedure to all five methods.
+- **Sampling and scale:** Uniformly sample **100,000 points per mesh** over the triangle surfaces. For mesh scoring, scale the longest side of the X0 bounding box to span [-1, 1]. Stage I point-cloud scoring uses the centroid and maximum radius of X0. These reference frames are used only for evaluation.
+
+The commands below evaluate Arch2DC. The Stage II command scores the cases in the supplied test list.
 
 ```bash
 # Stage I: crown / arch L1-CD, L2-CD, F-score@0.01, Hausdorff, color L1
@@ -137,11 +147,12 @@ cd shape_as_points
 python eval_tooth_dual.py configs/learning_based/tooth_dual/arch2dc.yaml \
     --checkpoint out/arch2dc_stage2/model_best.pt \
     --test_list ../results/stage1_pred/lists/test.lst \
+    --n_eval_pts 100000 \
     --output_dir out/arch2dc_stage2/eval_test
 # -> eval_test/result.csv (per-sample rows + MEAN), tooth_mesh/, combined/
 ```
 
-In `result.csv`, `chamfer-L1 / f-score / normals / hd` are crown-level and `combined_*` are arch-level (crown merged with X1 vs. X0). The table below reports CD × 10².
+In `result.csv`, use `f-score` and `normals` for the crown and `combined_f-score` and `combined_normals` for the arch. The evaluator also exports diagnostic distances.
 
 ## Inference
 
@@ -162,15 +173,34 @@ Stage I samples N = 4096 input points and predicts M = 2048 crown points; Stage 
 
 ## Main Results
 
-Crown-level: reconstructed crown vs. GT crown. Arch-level: combined mesh (predicted crown + defective arch) vs. GT complete arch. CD values are scaled by 10⁻². Latency is per-sample inference time on a single NVIDIA RTX 3090; † denotes Stage II using the CPU-based Ball-Pivoting Algorithm (BPA). **Bold** = best, <u>underline</u> = second-best.
+**Table 1. Paired comparison (n = 33).** F-score and normal consistency (NC) are reported as mean ± sample SD across scans. Parameter counts and latencies are taken from the manuscript. **Bold** and <ins>underline</ins> mark the best and second-best values among automated methods only. Lower parameter counts and latencies are preferred.
 
-| Method | Crown CD↓ | Crown F-score↑ | Crown NC↑ | Arch CD↓ | Arch F-score↑ | Arch NC↑ | Params (M) | Latency (s) |
-|--------|:---------:|:--------------:|:---------:|:--------:|:-------------:|:--------:|:----------:|:-----------:|
-| AdaPoinTr + BPA | **1.72** | **0.364** | <u>0.736</u> | 19.50 | 0.106 | 0.651 | <u>32.5</u> | 1.79† |
-| PCN + BPA | <u>1.97</u> | 0.324 | 0.678 | 19.38 | 0.098 | 0.611 | **6.9** | 1.78† |
-| DMC | 3.97 | 0.146 | 0.731 | 21.48 | 0.043 | 0.559 | 43.2 | <u>0.079</u> |
-| **Arch2DC (Ours)** | 2.57 | 0.312 | **0.827** | **0.69** | **0.883** | <u>0.954</u> | 33.5 | **0.032** |
-| Human Technician | 2.90 | <u>0.326</u> | 0.688 | <u>0.71</u> | <u>0.822</u> | **0.973** | — | ~420 |
+| Method | Crown F-score↑ | Crown NC↑ | Arch F-score↑ | Arch NC↑ | Params (M) | Latency (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| AdaPoinTr + BPA | **0.374 ± 0.121** | 0.697 ± 0.024 | **0.903 ± 0.016** | 0.946 ± 0.005 | <ins>32.5</ins> | 1.79† |
+| PCN + BPA | <ins>0.304 ± 0.116</ins> | 0.687 ± 0.019 | <ins>0.891 ± 0.015</ins> | 0.943 ± 0.004 | **6.9** | 1.78† |
+| DMC | 0.105 ± 0.051 | <ins>0.721 ± 0.032</ins> | 0.881 ± 0.009 | <ins>0.950 ± 0.006</ins> | 43.2 | <ins>0.079</ins> |
+| **Arch2DC (Ours)** | 0.286 ± 0.096 | **0.826 ± 0.018** | 0.879 ± 0.015 | **0.954 ± 0.004** | 33.5 | **0.032** |
+| Human technician | 0.322 ± 0.065 | 0.840 ± 0.032 | 0.877 ± 0.014 | 0.959 ± 0.007 | -- | ~420 |
+
+- F-score uses the normalized distance threshold **τ = 0.01**. NC averages the absolute cosine similarity of nearest-neighbor surface normals in both directions.
+- All four accuracy metrics differed across the five methods (Friedman tests, all *p* < 0.001). For each metric and level, we applied Holm correction to the four two-sided paired Wilcoxon signed-rank tests comparing Arch2DC with each alternative.
+- † The Ball-Pivoting Algorithm (BPA) ran on the CPU. The reported GPU inference times used one NVIDIA RTX 3090. The technician time is an approximate manual design time.
+- DMC refers to Dental Mesh Completion as described by [Hosseinimanesh et al., MICCAI 2023](https://doi.org/10.1007/978-3-031-43996-4_53). For this task, DMC received the anterior segment with tooth 11 removed.
+
+Arch2DC directly generated smooth, watertight triangular meshes with a reported inference time of **32 ms per scan**. Among the automated methods, it achieved the highest **crown NC (0.826)** and **arch NC (0.954)** (all adjusted *p* < 0.001). AdaPoinTr + BPA had the highest mean F-score at both levels.
+
+The mean one-way distance from the visible reference crown surface to the prediction was **0.395 ± 0.110 mm** for Arch2DC and **0.378 ± 0.104 mm** for technician designs (adjusted *p* = 0.367). These similar means do not establish statistical equivalence.
+
+### Stage II reconstruction backbone ablation
+
+The manuscript's Table 3A compares reconstruction backbones using AdaPoinTr completion and the same merged-arch evaluation. The BPA and SAP rows correspond to AdaPoinTr + BPA and Arch2DC in Table 1, respectively.
+
+| Backbone | Crown F-score↑ | Crown NC↑ | Arch F-score↑ | Arch NC↑ |
+|---|---:|---:|---:|---:|
+| BPA | **0.374** | 0.697 | **0.903** | 0.946 |
+| NoKSR | 0.028 | 0.678 | 0.809 | 0.918 |
+| SAP | 0.286 | **0.826** | 0.879 | **0.954** |
 
 ## Repository Structure
 
@@ -191,4 +221,3 @@ shape_as_points/
 - [AdaPoinTr](https://github.com/yuxumin/PoinTr)
 - [Shape As Points (SAP)](https://github.com/autonomousvision/shape_as_points)
 - [NoKSR](https://github.com/theialab/noksr) (mesh evaluation metrics, Apache-2.0)
-- [DMC](https://github.com/lmb-freiburg/DMC)
